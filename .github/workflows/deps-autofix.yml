@@ -1,0 +1,42 @@
+name: Auto-fix dependencies
+
+# Daily: updates deps within their semver ranges, patches remaining vulnerabilities with overrides,
+# then pushes to main only if lint, build and smoke test pass (the push triggers the site deploy).
+on:
+  schedule:
+    - cron: "0 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency: deps-autofix
+
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 10
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm update
+      # Exits non-zero while vulnerabilities exist, even after fixing some: the build below is the real gate.
+      - run: pnpm audit --fix || true
+      - run: pnpm install --no-frozen-lockfile
+      - id: diff
+        run: git diff --quiet && echo "changed=false" >> "$GITHUB_OUTPUT" || echo "changed=true" >> "$GITHUB_OUTPUT"
+      - if: steps.diff.outputs.changed == 'true'
+        run: pnpm lint && pnpm build && bash .github/smoke.sh
+      - if: steps.diff.outputs.changed == 'true'
+        run: |
+          pnpm audit || echo "::warning::Some vulnerabilities have no automatic fix, check Dependabot alerts"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "chore(deps): mise à jour auto des dépendances et correctifs de sécurité"
+          git push
